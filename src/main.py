@@ -20,14 +20,12 @@ from core.video_source import VideoSource
 from core.frame_processor import FrameProcessor
 from core.roi_selector import ROISelector
 
-# debug amaçlı istersen açık tut (AMA TEK PENCERE İSTEĞİN İÇİN İÇERİDE KULLANMAYACAĞIZ)
 from core.bg_subtractor import BGSubtractor
 from core.morphology import MorphologyFilter
 
 from core.yolo_detector import YOLODetector
 from core.centroid_tracker import CentroidTracker
 
-# Python LineCounter (C++ yoksa fallback)
 from core.line_counter import LineCounter as PyLineCounter
 
 from config.settings import AppConfig
@@ -35,15 +33,7 @@ from utils.fps import FPSMeter
 from utils.overlay import draw_hud
 
 
-# ----------------------------
-# Metrics Logger (Task 15)
-# ----------------------------
 class MetricsLogger:
-    """
-    Basit metrics logger:
-    - JSONL formatında log yazar (her satır bir json objesi)
-    - Varsayılan: logs/metrics.jsonl
-    """
     def __init__(self, out_path="logs/metrics.jsonl"):
         self.out_path = out_path
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
@@ -54,12 +44,6 @@ class MetricsLogger:
 
 
 def draw_tracks(view, tracks, color=(0, 255, 0)):
-    """
-    tracks formatı:
-    A) dict: {obj_id: (cx, cy)}
-    B) dict: {obj_id: {"bbox":(x1,y1,x2,y2),"centroid":(cx,cy)}}
-    C) list: [{"id":..,"bbox":..,"centroid":..}, ...]
-    """
     if isinstance(tracks, dict):
         for obj_id, val in tracks.items():
             if isinstance(val, dict):
@@ -103,10 +87,6 @@ def draw_tracks(view, tracks, color=(0, 255, 0)):
 
 
 def extract_boxes_from_yolo(dets):
-    """
-    YOLO çıktısı format farklarına dayanıklı bbox çıkarma.
-    Dönen: [(x1,y1,x2,y2), ...]
-    """
     boxes = []
     if dets is None:
         return boxes
@@ -147,7 +127,19 @@ def extract_boxes_from_yolo(dets):
 def main():
     cfg = AppConfig()
 
-    video = VideoSource(source=cfg.source)
+    # Kamera okuma: RPi/LINUX uyumlu
+    video = VideoSource(
+        source=cfg.source,
+        cam_w   = getattr(cfg, "cam_width", 640),
+      cam_h   = getattr(cfg, "cam_height", 480),
+        cam_fps = getattr(cfg, "cam_fps", 30),
+        backend = getattr(cfg, "cam_backend", "v4l2"),
+        fourcc = getattr(cfg, "cam_fourcc", "MJPG"),
+        buffersize=cfg.cam_buffersize,
+        warmup=cfg.cam_warmup,
+        verbose=True,
+    )
+
     processor = FrameProcessor(
         width=cfg.width,
         height=cfg.height,
@@ -156,7 +148,6 @@ def main():
     )
     roi_selector = ROISelector(x=cfg.roi_x, y=cfg.roi_y, w=cfg.roi_w, h=cfg.roi_h)
 
-    # (Debug modülleri var ama TEK PENCERE için imshow yapmayacağız)
     bg = BGSubtractor(
         history=cfg.mog2_history,
         var_threshold=cfg.mog2_var_threshold,
@@ -164,7 +155,6 @@ def main():
     )
     morph = MorphologyFilter(kernel_size=cfg.morph_kernel_size, iterations=cfg.morph_iterations)
 
-    # Sadece 4 teker motorlu: car=2, bus=5, truck=7
     yolo = YOLODetector(
         model_name=getattr(cfg, "yolo_model", "yolov8n.pt"),
         conf=getattr(cfg, "yolo_conf", 0.35),
@@ -181,7 +171,6 @@ def main():
     if line_y is None:
         line_y = int(getattr(cfg, "roi_h", cfg.height) * 0.5)
 
-    # --- Counter seçimi: C++ varsa onu kullan ---
     if HAS_CPP_COUNTER and hasattr(linecounter_cpp, "LineCounter"):
         counter = linecounter_cpp.LineCounter(
             int(line_y),
@@ -201,22 +190,17 @@ def main():
 
     fpsm = FPSMeter(avg_window=30)
 
-    # ---- Task 15: metrics logger ----
     metrics_path = getattr(cfg, "metrics_path", "logs/metrics.jsonl")
     metrics_every = int(getattr(cfg, "metrics_every_n_frames", 30))
     metrics = MetricsLogger(out_path=metrics_path)
 
-    # --- Tek pencere + daha sade HUD ayarları ---
-    show_boxes = bool(getattr(cfg, "show_boxes", True))     # bbox+id çizilsin mi
-    show_line = bool(getattr(cfg, "show_line", False))      # ✅ çizgi görünmesin (ama sayım çalışır)
-    show_count_on_screen = bool(getattr(cfg, "show_count_on_screen", True))  # sayı ekranda yazsın mı
+    show_boxes = bool(getattr(cfg, "show_boxes", True))
+    show_line = bool(getattr(cfg, "show_line", False))
+    show_count_on_screen = bool(getattr(cfg, "show_count_on_screen", True))
 
-    # --- Pencereyi büyük açma ayarları ---
     window_name = "Vehicle Counter (Single Window)"
     cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
 
-    # 1) Büyük boyut (ekran çözünürlüğüne göre ayarla)
-    # Not: Tam ekran istersen alttaki fullscreen satırını True yap.
     fullscreen = bool(getattr(cfg, "fullscreen", False))
     if fullscreen:
         cv2.setWindowProperty(window_name, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
@@ -245,14 +229,11 @@ def main():
         roi_masked, roi_cropped, debug = roi_selector.apply(processed)
         work_frame = roi_cropped if cfg.use_roi_cropped else roi_masked
 
-        # YOLO detect
         dets = yolo.detect(work_frame)
         boxes = extract_boxes_from_yolo(dets)
 
-        # Track
         tracks = tracker.update(boxes)
 
-        # Counter input: [(id,cx,cy), ...]
         id_centroids = []
         if isinstance(tracks, dict):
             for obj_id, val in tracks.items():
@@ -271,13 +252,10 @@ def main():
                     cx, cy = c
                     id_centroids.append((obj_id, cx, cy))
 
-        # --- Count (çizgi görünmese bile line_y ile sayım yapılır) ---
         total = counter.update(id_centroids)
 
-        # --- View (TEK PENCERE) ---
         view = work_frame.copy()
 
-        # Çizgi görünmesin ama istersen açabilirsin
         if show_line:
             cv2.line(view, (0, int(line_y)), (view.shape[1], int(line_y)), (0, 255, 255), 2)
 
@@ -288,7 +266,6 @@ def main():
         fps_val = fpsm.fps()
 
         if show_count_on_screen:
-            # Up/Down yok → sadece total
             fps_text = f"FPS: {fps_val:.1f}"
             mode_text = "ROI: CROPPED" if cfg.use_roi_cropped else "ROI: MASKED"
             count_text = f"COUNT: {int(total)}"
@@ -296,7 +273,6 @@ def main():
 
         cv2.imshow(window_name, view)
 
-        # ---- Task 15: metrics logging ----
         if metrics_every > 0 and (frame_id % metrics_every == 0):
             up_val = getattr(counter, "up", None)
             down_val = getattr(counter, "down", None)
